@@ -1,0 +1,23 @@
+# Python
+backend/.venv/
+backend/__pycache__/
+backend/**/*.pyc
+
+# JavaScript
+frontend/node_modules/
+frontend/dist/
+
+# Environment and secrets
+.env
+*.env
+backend/.env
+frontend/.env
+
+# Generated ML artifacts
+backend/models/*.pt
+backend/runs/
+backend/uploads/
+backend/detections/
+
+# Dataset archives
+*.zip
