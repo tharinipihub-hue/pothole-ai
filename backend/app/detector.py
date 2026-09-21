@@ -7,6 +7,7 @@ from .schemas import VisionAnalysis
 
 logger = logging.getLogger(__name__)
 
+
 PROMPT = """
 Analyze this image for a visible road pothole.
 
@@ -22,50 +23,163 @@ Return ONE JSON object only with these fields:
   "detections": array
 }
 
-Rules:
+POTHOLE DEFINITION:
 
-1. A pothole requires a visible localized pavement collapse, depression,
-   cavity, or hole in the road surface.
+A pothole is a localized depression, cavity, hole, or pavement
+collapse in a road surface.
 
-2. If the image shows a clear pothole:
-   - pothole_detected = true
-   - confidence = 0-100
-   - severity = small, medium, or large
-   - explain the visual evidence.
+There must be meaningful visual evidence that the suspected object
+is actually a road-surface pothole.
 
-3. If the image does NOT contain a pothole:
-   - pothole_detected = false
-   - severity = null
-   - explain why in reason.
+Do not classify something as a pothole merely because it is dark,
+round, irregular, wet, or near a road.
 
-4. DO NOT classify these as potholes:
-   - faces
-   - people
-   - cars
-   - motorcycles
-   - bicycles
-   - buildings
-   - trees
-   - laptops
-   - phones
-   - screens
-   - shadows
-   - stains
-   - road markings
-   - normal pavement
-   - ordinary cracks without a localized depression
-   - sidewalks
-   - arbitrary objects
+POTHOLE EVALUATION:
 
-5. Be conservative. Only classify an image as a pothole when there is
-   meaningful visual evidence of a localized road-surface depression or hole.
+Evaluate:
 
-6. IMPORTANT:
-   "evidence" MUST be returned as a STRING, not an array.
+1. Whether the suspected damage is actually on a road surface.
+2. Whether there is a localized depression or cavity.
+3. Whether broken, jagged, or irregular asphalt edges are visible.
+4. Whether there is evidence of depth or pavement collapse.
+5. Whether surrounding pavement damage supports the classification.
+6. Whether there is another possible explanation such as:
+   - puddle
+   - shadow
+   - stain
+   - road marking
+   - ordinary crack
+   - dirt
+   - reflection
+   - object on the road
+7. Whether the image is clear enough for reliable classification.
 
-7. "detections" MUST be returned as an ARRAY.
+CONFIDENCE CALIBRATION:
 
-Return JSON only. Do not include Markdown or additional text.
+Confidence represents visual certainty that the image contains
+a pothole. It is NOT an arbitrary number.
+
+95-100:
+Extremely strong evidence. The pothole is unmistakable, clearly
+located on a road, has an obvious cavity/depression and visible
+pavement damage, with little plausible alternative explanation.
+
+90-94:
+Very strong evidence. The pothole is clearly visible but there
+is a minor uncertainty caused by lighting, water, angle, distance,
+partial obstruction, or image quality.
+
+80-89:
+Strong evidence. The image probably contains a pothole, but
+one or more visual factors create noticeable uncertainty.
+
+70-79:
+Moderate evidence. There are characteristics consistent with a
+pothole, but the visual evidence is not completely convincing.
+
+60-69:
+Weak but sufficient evidence. There is meaningful evidence
+suggesting a pothole, but substantial uncertainty remains.
+
+0-59:
+Insufficient evidence to classify the image as a pothole.
+
+IMPORTANT:
+
+- Do NOT automatically return 98.
+- Do NOT automatically return 99.
+- Do NOT automatically return 95.
+- Do NOT automatically return 90.
+- Do NOT give every pothole image the same confidence.
+- Compare the actual visual evidence in THIS image.
+- Different images should receive different confidence when their
+  visual evidence differs.
+- Confidence must reflect visibility, clarity, road context,
+  cavity/depression evidence, obstruction, lighting, water,
+  image quality, and alternative explanations.
+
+NON-POTHOLE RULE:
+
+Do NOT classify these as potholes unless there is clear additional
+evidence of a road-surface cavity:
+
+- faces
+- people
+- cars
+- motorcycles
+- bicycles
+- buildings
+- trees
+- laptops
+- phones
+- computer screens
+- shadows
+- stains
+- puddles by themselves
+- road markings
+- normal pavement
+- ordinary cracks without a localized depression
+- sidewalks
+- curbs
+- rocks
+- dirt
+- leaves
+- arbitrary objects
+- image artifacts
+
+A water-filled area by itself is NOT enough evidence of a pothole.
+
+SEVERITY:
+
+small:
+Small localized road-surface cavity or depression.
+
+medium:
+Clearly noticeable pothole with moderate width, depth, or
+surrounding pavement damage.
+
+large:
+Large or deep-looking cavity with substantial visible road-surface
+damage.
+
+Do not determine severity from confidence.
+
+DESCRIPTION:
+
+Briefly describe what is visibly present. Do not invent information.
+
+REASON:
+
+Briefly explain why the image was classified as a pothole or not.
+
+EVIDENCE:
+
+"evidence" MUST be a STRING.
+
+Describe the specific visible evidence supporting the decision.
+
+DETECTIONS:
+
+"detections" MUST be an ARRAY.
+
+It may contain descriptive information, but the application will
+normalize this field before validation.
+
+If there are no structured detections, return [].
+
+FINAL RULES:
+
+If pothole_detected is false:
+- severity MUST be null.
+- confidence should normally be below 60.
+
+If pothole_detected is true:
+- severity MUST be small, medium, or large.
+- confidence MUST be at least 60.
+
+Return JSON only.
+Do not include Markdown.
+Do not include additional text outside the JSON object.
 """
 
 
@@ -76,7 +190,10 @@ class VisionServiceError(RuntimeError):
 
 
 def analyze_image(content: bytes, mime: str) -> VisionAnalysis:
-    # Demo mode is intentionally disabled for the real application.
+
+    # ---------------------------------------------------------
+    # DEMO MODE
+    # ---------------------------------------------------------
     if settings.demo_mode:
         return VisionAnalysis(
             pothole_detected=False,
@@ -91,7 +208,9 @@ def analyze_image(content: bytes, mime: str) -> VisionAnalysis:
             detections=[],
         )
 
-    # Verify Groq configuration.
+    # ---------------------------------------------------------
+    # GROQ CONFIGURATION
+    # ---------------------------------------------------------
     if not settings.groq_api_key:
         raise VisionServiceError(
             503,
@@ -106,6 +225,9 @@ def analyze_image(content: bytes, mime: str) -> VisionAnalysis:
         api_key=settings.groq_api_key
     )
 
+    # ---------------------------------------------------------
+    # GROQ VISION REQUEST
+    # ---------------------------------------------------------
     try:
         response = client.chat.completions.create(
             model=settings.groq_model,
@@ -176,12 +298,20 @@ def analyze_image(content: bytes, mime: str) -> VisionAnalysis:
             "Vision service is unreachable. Please retry shortly.",
         ) from error
 
-    # Extract the model response.
+    # ---------------------------------------------------------
+    # PARSE MODEL RESPONSE
+    # ---------------------------------------------------------
     try:
         raw_content = response.choices[0].message.content or "{}"
         payload = json.loads(raw_content)
 
-    except (json.JSONDecodeError, TypeError, IndexError, AttributeError) as error:
+    except (
+        json.JSONDecodeError,
+        TypeError,
+        IndexError,
+        AttributeError,
+    ) as error:
+
         logger.exception(
             "Groq returned an invalid JSON response."
         )
@@ -191,20 +321,8 @@ def analyze_image(content: bytes, mime: str) -> VisionAnalysis:
         ) from error
 
     # ---------------------------------------------------------
-    # NORMALIZE GROQ RESPONSE
+    # NORMALIZE EVIDENCE
     # ---------------------------------------------------------
-    #
-    # Some vision models may return:
-    #
-    # "evidence": ["item 1", "item 2"]
-    #
-    # while our Pydantic schema expects:
-    #
-    # "evidence": "item 1; item 2"
-    #
-    # Normalize that before Pydantic validation.
-    # ---------------------------------------------------------
-
     evidence = payload.get("evidence")
 
     if isinstance(evidence, list):
@@ -220,49 +338,95 @@ def analyze_image(content: bytes, mime: str) -> VisionAnalysis:
     elif not isinstance(evidence, str):
         payload["evidence"] = str(evidence)
 
-    # Make sure detections is an array.
+    # ---------------------------------------------------------
+    # NORMALIZE DETECTIONS
+    # ---------------------------------------------------------
+    #
+    # Vision models sometimes return:
+    #
+    # [
+    #   "localized road-surface cavity",
+    #   "broken asphalt edges"
+    # ]
+    #
+    # But VisionAnalysis expects detection objects/dictionaries.
+    #
+    # Since the current application does not use these individual
+    # detection objects, discard non-dictionary entries safely.
+    #
+    # This prevents Pydantic from rejecting the complete analysis.
+    # ---------------------------------------------------------
+
     detections = payload.get("detections")
 
-    if detections is None:
+    if not isinstance(detections, list):
         payload["detections"] = []
 
-    elif not isinstance(detections, list):
-        payload["detections"] = [str(detections)]
+    else:
+        structured_detections = [
+            item
+            for item in detections
+            if isinstance(item, dict)
+        ]
 
-    # Make sure reason exists.
+        payload["detections"] = structured_detections
+
+    # ---------------------------------------------------------
+    # NORMALIZE REASON
+    # ---------------------------------------------------------
     if not isinstance(payload.get("reason"), str):
         payload["reason"] = str(
             payload.get("reason") or ""
         )
 
-    # Make sure description exists.
+    # ---------------------------------------------------------
+    # NORMALIZE DESCRIPTION
+    # ---------------------------------------------------------
     if not isinstance(payload.get("description"), str):
         payload["description"] = str(
             payload.get("description") or ""
         )
 
-    # Make sure confidence is an integer.
+    # ---------------------------------------------------------
+    # NORMALIZE CONFIDENCE
+    # ---------------------------------------------------------
     try:
         payload["confidence"] = int(
             payload.get("confidence", 0)
         )
+
     except (TypeError, ValueError):
         payload["confidence"] = 0
 
-    # Clamp confidence to 0-100.
     payload["confidence"] = max(
         0,
         min(100, payload["confidence"])
     )
 
     # ---------------------------------------------------------
+    # NORMALIZE POTHOLE FLAG
+    # ---------------------------------------------------------
+    pothole_value = payload.get("pothole_detected")
+
+    if isinstance(pothole_value, str):
+        payload["pothole_detected"] = (
+            pothole_value.strip().lower()
+            in {
+                "true",
+                "yes",
+                "1",
+                "pothole",
+            }
+        )
+
+    # ---------------------------------------------------------
     # PYDANTIC VALIDATION
     # ---------------------------------------------------------
-
     try:
         result = VisionAnalysis.model_validate(payload)
 
     except (ValueError, TypeError) as error:
+
         logger.exception(
             "Groq returned a structured response that "
             "does not match VisionAnalysis."
@@ -272,7 +436,9 @@ def analyze_image(content: bytes, mime: str) -> VisionAnalysis:
             "The vision service returned an invalid structured result."
         ) from error
 
-    # A non-pothole must never have a severity.
+    # ---------------------------------------------------------
+    # CONSISTENCY
+    # ---------------------------------------------------------
     if not result.pothole_detected:
         result.severity = None
 
